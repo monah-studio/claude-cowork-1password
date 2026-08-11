@@ -1,0 +1,5 @@
+{
+  "env": {
+    "OP_SERVICE_ACCOUNT_TOKEN": "<SERVICE_ACCOUNT_TOKEN>"
+  }
+}
