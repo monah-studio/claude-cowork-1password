@@ -1,358 +1,112 @@
 # 1Password 24/7 Standby for Claude Cowork & Claude Code
 
-Connect your 1Password vault to both **Claude Cowork** (the desktop app's sandboxed agent environment) and **Claude Code** (the terminal CLI), so any session can fetch credentials on demand — without a human pasting keys and without the 1Password desktop app needing to stay open.
-
-This guide is **safe to share**: it contains no real tokens, item IDs, or account details. Every sensitive value appears as a `<PLACEHOLDER>`.
-
----
-
-## Table of Contents
-
-- [Why this works](#why-this-works)
-- [Architecture: which channel is really 24/7](#architecture-which-channel-is-really-247)
-- [Prerequisites](#prerequisites)
-- [Part A — Create a Service Account (one-time, in your browser)](#part-a--create-a-service-account-one-time-in-your-browser)
-- [Part B — Claude Code (macOS terminal)](#part-b--claude-code-macos-terminal)
-- [Part C — Claude Cowork (desktop app sandbox)](#part-c--claude-cowork-desktop-app-sandbox)
-- [Part D — Optional: 1Password MCP Server for Environments](#part-d--optional-1password-mcp-server-for-environments)
-- [Part E — Optional: Fingerprint (Touch ID) authorization](#part-e--optional-fingerprint-touch-id-authorization)
-- [Usage](#usage)
-- [Security](#security)
-- [Troubleshooting](#troubleshooting)
+> **Connect 1Password to your AI agents so they can fetch credentials on demand — 24/7, no desktop app, no human pasting keys.**
+> **把 1Password 接入你的 AI agents，让它们随时自取凭据——24/7、免桌面 App、免人工贴 key。**
+> **1Password を AI エージェントに接続し、オンデマンドで資格情報を取得 — 24/7・デスクトップアプリ不要・手動貼り付け不要。**
+> **1Password를 AI 에이전트에 연결하여 필요할 때 자격 증명을 자동으로 가져오기 — 24/7, 데스크톱 앱 불필요, 수동 입력 불필요.**
 
 ---
 
-## Why this works
+## 🚀 Quick Start — One-Click Agent Prompt / 一键复制 Prompt / ワンクリックプロンプト / 원클릭 프롬프트
 
-The 1Password **Service Account** is a long-lived token that authenticates directly against the 1Password API. The official `op` CLI (1Password CLI) uses it to read vault items with `op read`, no desktop app required. Because the token is just an environment variable (`OP_SERVICE_ACCOUNT_TOKEN`), it can be injected into any agent runtime — sandbox, terminal, CI, scheduled tasks — and the agent can fetch secrets itself whenever it needs them.
+> **Copy the entire block below and paste it to any AI agent. It will set up the whole thing for you.**
+> **复制下面整个代码块，粘贴给任意 AI agent，它会帮你完成整套设定。**
+> **下のブロックをすべてコピーして任意の AI エージェントに貼り付けると、セットアップ全体を実行してくれます。**
+> **아래 전체 블록을 복사하여 어떤 AI 에이전트에 붙여넣으면 전체 설정을 자동으로 완료합니다.**
 
-The result: your agents never ask you for keys, and no plaintext secrets are stored in config files, shell profiles, or the agent's memory.
+````text
+YOU ARE SETTING UP 1PASSWORD AS A 24/7 CREDENTIAL CHANNEL FOR AI AGENTS.
+Follow EXACTLY. Do not invent settings.
 
----
+== CONTEXT ==
+- ONLY true 24/7 channel = Service Account + op CLI (OP_SERVICE_ACCOUNT_TOKEN).
+- MCP Server, Shell Plugin, Agentic Autofill ALL need the 1Password desktop app + human approval. NOT 24/7.
+- Claude Cowork runs in an isolated Linux VM. Its `op` NEVER talks to the Mac desktop app.
+  It authenticates ONLY via OP_SERVICE_ACCOUNT_TOKEN. Touch ID on the Mac has ZERO effect on Cowork.
 
-## Architecture: which channel is really 24/7
+== STEP 1 — GET A VALID TOKEN ==
+1. Ask the user to create a Service Account:
+   https://start.1password.com → Developer → Service Accounts → Create
+   - Name: claude-standby
+   - Vault: ONLY the target vault (e.g. "Claude Code"), permission read_items ONLY.
+   - Copy the ops_... token (shown ONCE).
+2. VERIFY the token BEFORE writing any config:
+   OP_SERVICE_ACCOUNT_TOKEN="ops_..." op whoami
+   Expect: team URL + "User Type: SERVICE_ACCOUNT".
+   If you see "403 Forbidden (Service Account Deleted)" → SA was deleted → create a new one. STOP.
 
-1Password offers several ways to connect to AI agents. Only one is truly always-on:
+== STEP 2 — CLAUDE CODE (macOS) ==
+1. brew install 1password-cli
+2. Merge into ~/.claude/settings.json:
+   { "env": { "OP_SERVICE_ACCOUNT_TOKEN": "ops_..." } }
+3. env vars load ONLY at session launch. Tell the user: CLOSE ALL sessions, start a BRAND-NEW one.
 
-| Channel | Needs desktop app open? | Human approval each use? | Verdict |
-|---|---|---|---|
-| **Service Account + `op` CLI** | ❌ No | ❌ No | ✅ **True 24/7** |
-| 1Password MCP Server (`1password-mcp`) | ✅ Yes | ✅ Yes (prompt) | Not 24/7 |
-| Shell Plugins (`op plugin init claude`) | ✅ Yes | ✅ Yes (Touch ID) | Not 24/7 |
-| Agentic Autofill | ✅ Yes | ✅ Yes (prompt) | Not 24/7 |
+== STEP 3 — CLAUDE COWORK SANDBOX ==
+1. Keep op + a bootstrap script in the PERSISTENT workspace (VM resets /tmp & home).
+2. Bootstrap must: read token from env or a 0600 file, locate op, self-check via op whoami.
+3. Each session:  . /path/to/1password/op_env.sh   then   op read "op://<VAULT>/<ITEM_ID>/credential"
 
-- **1Password MCP Server** manages *Environments* (a 1Password feature that stores environment variables). It is designed so the agent never sees the secret *values* — only variable names — and the desktop app prompts you to authorize every action.
-- **Shell Plugins** let you launch CLIs (including `claude`) with API keys injected via Touch ID.
-- **Agentic Autofill** (early access) lets a browser-based agent log in to websites via an end-to-end encrypted channel, with an approval prompt each time.
+== STEP 4 — SECURITY BY DEFAULT ==
+- Never write the real token into memory, chat, or any repo.
+- If the SA is revoked/deleted, ALL its tokens die permanently (403). Rotate = create NEW SA,
+  update BOTH the sandbox bootstrap and ~/.claude/settings.json.
+- If op hangs in a sandbox, strip proxy vars:
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy op ...
 
-All three are excellent for *interactive* use, but they all stop working the moment the 1Password desktop app closes or locks. Only the Service Account + `op` CLI path keeps working unattended — which is what "24/7 standby" means.
+== STEP 5 — VERIFY END-TO-END ==
+1. op whoami → SERVICE_ACCOUNT
+2. op vault list → target vault present
+3. op read "op://<VAULT>/<ITEM_ID>/credential" → returns a value
+4. In a BRAND-NEW session, confirm the agent can fetch a key by itself via op read (no human paste).
 
-This guide therefore wires the **Service Account + `op` CLI** path into both Claude Cowork and Claude Code. (The MCP Server setup is included as an optional extra.)
-
----
-
-## Prerequisites
-
-- A 1Password account (any plan; the guide uses a personal/family account).
-- Ability to create a **Service Account** in the 1Password web dashboard.
-- **macOS** for the Claude Code part (and the desktop app).
-- `git` and a GitHub account (to host this guide / scripts).
-- Basic comfort with a terminal.
-
----
-
-## Part A — Create a Service Account (one-time, in your browser)
-
-1. Sign in to your 1Password account at `https://start.1password.com`.
-2. Go to **Developer → Service Accounts** (or use the direct link under *Developer → Directory → Other → Infrastructure Secrets Management → Create a Service Account*).
-3. Give it a name, e.g. `claude-ai-standby`.
-4. **Least privilege:** grant access only to the vault you want agents to read (e.g. `Claude Code`), and give it **read-only** permission (`read_items` only — not `write_items`, not `share_items`, not `can-create-vaults`).
-5. Create it. The wizard shows the token **exactly once** — copy it now, and save it back into 1Password itself if prompted.
-
-> ⚠️ The service account token looks like `ops_...` and is equivalent to a read-only key to your vault. Treat it like a password.
-
-Keep the token for Parts B and C. From now on, all examples refer to it as `<SERVICE_ACCOUNT_TOKEN>`.
-
----
-
-## Part B — Claude Code (macOS terminal)
-
-Claude Code runs on your Mac, so we inject the token through Claude Code's own settings file. Every session Claude Code starts will inherit it.
-
-### B1. Install the 1Password CLI
-
-```bash
-brew install 1password-cli
-op --version        # should print e.g. 2.30.0
-```
-
-### B2. Add the token to Claude Code's global settings
-
-Edit `~/.claude/settings.json` (create it if it doesn't exist) so it contains:
-
-```json
-{
-  "env": {
-    "OP_SERVICE_ACCOUNT_TOKEN": "<SERVICE_ACCOUNT_TOKEN>"
-  }
-}
-```
-
-That's it. **Restart Claude Code** (new sessions pick up env vars from settings at launch; there is no hot reload).
-
-### B3. Verify inside a Claude Code session
-
-In any Claude Code session, ask Claude to run (or run yourself in a terminal that inherits the token):
-
-```bash
-op whoami
-```
-
-Expected output includes your account URL (e.g. `https://<your-team>.1password.com`) and `User Type: SERVICE_ACCOUNT`.
-
-> Tip: if `op` isn't on Claude Code's `PATH`, put the full path in the settings env, e.g. `"PATH": "/opt/homebrew/bin:/usr/local/bin:$PATH"`, or reference the absolute `op` path in scripts.
+Report back: which step failed (if any), the exact error text, and final verification results.
+````
 
 ---
 
-## Part C — Claude Cowork (desktop app sandbox)
+## 🧭 Why This Exists / 为什么需要它 / なぜ必要なのか / 왜 필요한가
 
-Claude Cowork runs in a lightweight Linux VM whose filesystem resets between sessions. The persisted workspace folder is the right place to keep a bootstrap script that each session sources to restore the 1Password channel.
+AI agents (Claude Cowork, Claude Code, scheduled tasks) constantly need API keys, tokens, SSH keys. Pasting them by hand is slow and leaks them into chat logs. The standard solution is 1Password — but most "AI integrations" stop working when the 1Password desktop app closes.
 
-### C1. Keep `op` + a bootstrap script in your workspace
+**This repo is the field-tested recipe for a channel that works unattended.**
 
-Place these in your persisted workspace (e.g. `<workspace>/1password/`):
-
-- `op` — the 1Password CLI binary for the sandbox's architecture.
-- `op_env.sh` — a bootstrap script (see below).
-
-`op_env.sh` exports the token from an environment variable *you* provide at source time, or reads it from a local file you keep outside the repo. **Never hard-code the token into the script if the file will be shared.**
-
-Template `op_env.sh`:
-
-```bash
-#!/bin/sh
-# Bootstrap the 1Password channel for a Cowork sandbox session.
-# Usage:  . ./op_env.sh
-# Provide the token via the OP_SERVICE_ACCOUNT_TOKEN env var,
-# or set OP_TOKEN_FILE to a 0600 file containing the token.
-
-if [ -z "${OP_SERVICE_ACCOUNT_TOKEN}" ] && [ -n "${OP_TOKEN_FILE}" ]; then
-  export OP_SERVICE_ACCOUNT_TOKEN="$(cat "${OP_TOKEN_FILE}")"
-fi
-
-# Locate the op binary: prefer a persistent copy, fall back to PATH.
-if ! command -v op >/dev/null 2>&1; then
-  for d in \
-    "${OP_BIN_DIR:?set OP_BIN_DIR to the folder containing op}" \
-    "$PWD/1password/opbin" \
-    "$HOME/1password/opbin"; do
-    if [ -x "$d/op" ]; then
-      export PATH="$d:$PATH"
-      break
-    fi
-  done
-fi
-
-# Optional self-check.
-if command -v op >/dev/null 2>&1; then
-  echo "op: $(op --version 2>/dev/null)"
-  op whoami >/dev/null 2>&1 \
-    && echo "1Password channel: ONLINE" \
-    || echo "1Password channel: token set but auth failed"
-else
-  echo "op CLI not found"
-fi
-```
-
-> **Why the indirection:** the token should live in an environment variable or a 0600 file *outside* any shared repo, so the script itself contains no secrets and can be safely committed.
-
-### C2. Source it in every session, then read secrets
-
-```bash
-. /path/to/1password/op_env.sh
-op read "op://<VAULT_NAME>/<ITEM_ID>/credential"
-```
-
-Example (uses placeholders — replace with your real vault name and item IDs):
-
-```bash
-op read "op://Claude Code/<ITEM_ID>/credential"    # e.g. an API key
-op read "op://Claude Code/<ITEM_ID>/private_key"   # e.g. an SSH private key
-```
-
-To find item IDs:
-
-```bash
-op item list --vault "<VAULT_NAME>"
-```
+| | Service Account + op CLI | MCP Server / Shell Plugin / Agentic Autofill |
+|---|---|---|
+| Desktop app open? | ❌ No | ✅ Yes |
+| Human approval each time? | ❌ No | ✅ Yes |
+| True 24/7 unattended? | ✅ **Yes** | ❌ No |
+| Touch ID required? | ❌ No | ✅ Yes |
 
 ---
 
-## Part D — Optional: 1Password MCP Server for Environments
+## 📁 Docs / 文档 / ドキュメント / 문서
 
-If you also want Claude Code to manage **1Password Environments** (a first-class way to store and inject project secrets without them ever appearing in `mcp.json` or repo files), you can add the official MCP server.
+| 语言 Language | Lessons 经验 | Reference 参考 |
+|---|---|---|
+| 🇨🇳 中文 | [docs/lessons.zh.md](docs/lessons.zh.md) | [docs/references.md](docs/references.md) |
+| 🇬🇧 English | [docs/lessons.en.md](docs/lessons.en.md) | [docs/references.md](docs/references.md) |
+| 🇯🇵 日本語 | [docs/lessons.ja.md](docs/lessons.ja.md) | [docs/references.md](docs/references.md) |
+| 🇰🇷 한국어 | [docs/lessons.ko.md](docs/lessons.ko.md) | [docs/references.md](docs/references.md) |
 
-> This is **not** 24/7 — it requires the 1Password desktop app open and you approve each action. It complements the Service Account path for interactive use.
+## 📦 Examples / 示例 / 例 / 예제
 
-### D1. Turn on the MCP server in the desktop app
-
-1. Open 1Password → **Settings → Labs** → **MCP Server** → enable **Local MCP server**.
-2. Go to **Settings → Developer** → select **Integrate with MCP clients**.
-
-### D2. Add it to a Claude Code project
-
-In your project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "1password": {
-      "command": "1password-mcp"
-    }
-  }
-}
-```
-
-If Claude Code's GUI environment can't find the command, use the full path: `"/opt/homebrew/bin/1password-mcp"` or `"/usr/local/bin/1password-mcp"`.
-
-### D3. Use it
-
-Ask Claude Code things like:
-
-- "List my 1Password Environments"
-- "Show me the variable names in my project environment"
-- "Add a variable for my OpenAI API key"
-
-The agent sees variable **names** only; secret values are injected at runtime by `op`, never returned to the agent.
+- [examples/op_env.sh](examples/op_env.sh) — Cowork sandbox bootstrap template (no secrets)
+- [examples/claude-settings.example.json](examples/claude-settings.example.json) — Claude Code settings template (placeholder token)
+- [examples/mcp-example.json](examples/mcp-example.json) — Optional 1Password MCP server config
 
 ---
 
-## Part E — Optional: Fingerprint (Touch ID) authorization
+## 🔒 Security / 安全 / セキュリティ / 보안
 
-> **Short answer to "can other chats just ask me to tap my fingerprint to authorize?"**
+- The Service Account token is a **read-only vault key**. Treat it like a password.
+- This repo contains **no real credentials** — everything is `<PLACEHOLDER>`.
+- If the SA is deleted, all its tokens die permanently (403). Rotate by creating a new SA.
+- ⚠️ Never commit `~/.claude/settings.json` or any file containing a real `ops_...` token.
 
-- **On your Mac, in Claude Code (terminal): yes.** 1Password Shell Plugins let you unlock credentials with Touch ID / Apple Watch / system auth, and the shell plugin injects the API key into the CLI. This is the classic "fingerprint to authorize" flow.
-- **In Claude Cowork sandbox (Linux VM): no.** The sandbox is a remote Linux VM with no access to your Mac's Touch ID or the desktop app's biometric unlock. There is no fingerprint sensor to prompt. That's exactly why the Service Account token is the workable channel there.
+## ⚖️ License / 许可 / ライセンス / 라이선스
 
-### E1. For Claude Code on macOS — Shell Plugin
-
-1. Make sure the 1Password desktop app is installed, signed in, and unlocked.
-2. Install the CLI (if not already): `brew install 1password-cli` (2.34.0+ recommended for the Claude Code plugin).
-3. Sign in with the desktop app integration:
-   ```bash
-   op signin
-   ```
-4. Initialize the Claude Code shell plugin:
-   ```bash
-   op plugin init claude
-   ```
-   Follow the prompts: import your `ANTHROPIC_API_KEY` (or select an existing 1Password item), then choose when to use it (recommended: "Use as global default on my system").
-5. Source the plugins file so the alias is active, and persist it in your shell RC:
-   ```bash
-   echo "source ~/.config/op/plugins.sh" >> ~/.zshrc && source ~/.zshrc
-   ```
-6. Next time you run `claude`, you'll be prompted to unlock with Touch ID / system auth; the `ANTHROPIC_API_KEY` is injected from 1Password — never stored in plaintext.
-
-To inspect or clear the plugin config:
-```bash
-op plugin inspect claude
-op plugin clear claude --all
-```
-
-### E2. Why this does not apply to Cowork sandboxes
-
-Claude Cowork runs in an isolated Linux VM on your computer. It cannot reach the 1Password desktop app or your Mac's biometric hardware, so there is no fingerprint prompt available there. Sessions in Cowork get credentials through the Service Account token (Part C), which needs no biometrics and no app — that's what makes it 24/7.
-
-If you want **manual per-use approval** from a Cowork chat, the honest options are:
-- Keep the desktop-app-dependent **MCP Server** (Part D) and approve each prompt on the Mac, or
-- Have the chat read secrets via the Service Account token but **ask you for a human go/no-go confirmation before each sensitive read** (simple, and gives you the control you may be after without any biometric requirement).
+[MIT](LICENSE) © 2026 monah-studio
 
 ---
 
-## Usage
-
-The following commands work in any session that has the channel bootstrapped (Part B for Claude Code, Part C for Cowork):
-
-```bash
-op whoami                                   # confirm account + SERVICE_ACCOUNT
-op vault list                               # list accessible vaults
-op item list --vault "<VAULT_NAME>"         # list items in a vault
-op item get "<ITEM_ID>" --vault "<VAULT_NAME>"   # inspect an item
-op read "op://<VAULT_NAME>/<ITEM_ID>/credential" # read a secret value
-```
-
-### Loading secrets into a process (instead of pasting values)
-
-```bash
-export MY_KEY="op://<VAULT_NAME>/<ITEM_ID>/credential"
-op run -- printenv MY_KEY        # value injected only at runtime
-```
-
-### Secret references in config files
-
-You can put `op://...` references directly in `.env` / config files and resolve them with `op run --env-file ./node.env -- <cmd>` or `op inject --in-file config.yml.tpl --out-file config.yml`. The plaintext secret never sits on disk.
-
----
-
-## Security
-
-- **The token is a vault read key.** Keep it in an environment variable or a `0600` file; never commit it, never paste it in chat, never write it into agent memory.
-- **Least privilege.** Give the Service Account read-only access to only the vault(s) agents need.
-- **Rotation.** If you suspect exposure: 1Password dashboard → Developer → Service Accounts → revoke the token, create a new one, update `~/.claude/settings.json` and your sandbox bootstrap.
-- **Proxy gotcha.** In some sandboxes, `op` can hang on malformed `HTTP_PROXY`/`NO_PROXY` values. Clear them before invoking `op`:
-  ```bash
-  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
-      -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy op whoami
-  ```
-- **Sandbox filesystem resets.** The Cowork VM's `/tmp` and home are ephemeral. Persist the bootstrap under the *workspace* folder, and keep the token in your host environment (settings.json / shell profile), not in the VM.
-
----
-
-## Troubleshooting
-
-### "No accounts configured" / `op whoami` fails
-
-The session does **not** have `OP_SERVICE_ACCOUNT_TOKEN` set. Causes and fixes:
-
-- Claude Code: you edited `~/.claude/settings.json` but didn't start a **new** session. Env vars are read at launch; restart Claude Code.
-- Cowork: the token is injected per-session. Run `. /path/to/1password/op_env.sh` (or have your agent do it) before using `op`.
-- Other Cowork chats / scheduled tasks won't see it automatically until the host environment provides the token to every new session.
-
-### `op item list` requires a vault
-
-Service-account sessions must specify the vault:
-
-```bash
-op item list --vault "<VAULT_NAME>"
-op item get "<ITEM_ID>" --vault "<VAULT_NAME>"
-```
-
-### `op read` fails on titles with spaces / parentheses
-
-Use the **item ID**, not the title, in secret references:
-
-```bash
-op read "op://<VAULT_NAME>/<ITEM_ID>/credential"   # works
-# op read "op://<VAULT_NAME>/My Key (x)/credential"  # may fail to parse
-```
-
-### Proxy hangs
-
-Clear the proxy env vars as shown in [Security](#security).
-
-### MCP server not found in a GUI-launched host
-
-GUI apps may not inherit your shell `PATH`. Use the absolute path to `1password-mcp` (or `op`) in the config.
-
----
-
-## What this repo contains
-
-| Path | Purpose |
-|---|---|
-| `README.md` | This guide |
-| `examples/op_env.sh` | Token-less bootstrap template for Cowork sandboxes |
-| `examples/claude-settings.example.json` | Settings template for Claude Code (placeholder token) |
-| `examples/mcp-example.json` | Optional 1Password MCP server config |
-
-All files use placeholders — there are **no real credentials** in this repository.
+*Built from real production troubleshooting (2026-08). See [lessons](docs/) for the pitfalls — including why "remember approval for 24h" does not exist, and why Cowork sandboxes ignore your Mac's Touch ID.*
